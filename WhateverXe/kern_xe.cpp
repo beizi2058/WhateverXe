@@ -14713,32 +14713,6 @@ void XE::processNativePanel(KernelPatcher &patcher,size_t index,mach_vm_address_
 				IORegistryEntry::getRegistryRoot()->setProperty("TGLEDPTranscoderReady",ready);
 				patcher.clearError();
 			}
-			if (!adlsDisplaySelected && !display13FramebufferRequested && checkKernelArgument("-wex-edp-fix-training")) {
-				const char *lightSym = "__ZN31AppleIntelFramebufferController10LightUpEDPEP21AppleIntelFramebufferP21AppleIntelDisplayPathPK29IODetailedTimingInformationV2";
-				const char *powerSym = "__ZN31AppleIntelFramebufferController15hwSetPanelPowerEj";
-				const uint8_t lightEntry[] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,0x50,0x49,0x89,0xcf};
-				const uint8_t powerEntry[] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x89,0xf3,0x49,0x89,0xff};
-				const auto lightFn = patcher.solveSymbol(index, lightSym, address, size);
-				const auto powerFn = patcher.solveSymbol(index, powerSym, address, size);
-				const auto ddiOnFn = patcher.solveSymbol(index, "__ZN19AppleIntelPowerWell18enablePowerWellDDIEj", address, size);
-				const auto ddiOffFn = patcher.solveSymbol(index, "__ZN19AppleIntelPowerWell19disablePowerWellDDIEj", address, size);
-				const bool known = size >= 0x508c4 && lightFn == address + 0x5063e && powerFn == address + 0x48652 &&
-					ddiOnFn != 0 && ddiOffFn != 0 &&
-					!memcmp(reinterpret_cast<void *>(lightFn), lightEntry, sizeof(lightEntry)) &&
-					!memcmp(reinterpret_cast<void *>(powerFn), powerEntry, sizeof(powerEntry));
-				patcher.clearError();
-				if (known) {
-					KernelPatcher::RouteRequest route(lightSym, wrapTGLLightUpEDP, orgTGLLightUpEDP);
-					if (patcher.routeMultiple(index, &route, 1, address, size)) {
-						orgTGLPanelPower = powerFn;
-						tglEnableDDI = ddiOnFn;
-						tglDisableDDI = ddiOffFn;
-						tglEDPFixTrainingReady = true;
-					}
-				}
-				IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPFixTrainingReady", tglEDPFixTrainingReady);
-				patcher.clearError();
-			}
 }
 
 // Retain hwSetPanelPowerConfig's caller-serialization contract. The wrapper
@@ -20445,43 +20419,6 @@ void XE::tglObserveEngine(void *power, uint32_t event, bool done, void *caller) 
 	}
 }
 
-uint32_t XE::wrapTGLLightUpEDP(void *controller, void *fb, void *path, const void *timing) {
-	auto s = callbackXE;
-	if (!s || !s->tglEDPFixTrainingReady || !s->orgTGLLightUpEDP)
-		return s && s->orgTGLLightUpEDP ? FunctionCast(wrapTGLLightUpEDP, s->orgTGLLightUpEDP)(controller, fb, path, timing) : kIOReturnNotReady;
-	const auto &f = s->tglTCNativeFunctions;
-	const uint32_t ddi = s->firmwarePorts.panel.ddi;
-	bool prepared = controller && f.complete() && f.controllerSlot && *f.controllerSlot == controller &&
-		ddi < XELP::PortCount && XELP::PanelPower::nativePPS0(s->firmwarePorts, s->xeProfile.family) &&
-		s->orgTGLPanelPower && s->tglEnableDDI && s->tglDisableDDI;
-	void *port = prepared ? f.portByDDI(ddi) : nullptr;
-	void *power = prepared ? *reinterpret_cast<void **>(static_cast<uint8_t *>(controller) + 0xC8) : nullptr;
-	if (!port || !power || *reinterpret_cast<void **>(static_cast<uint8_t *>(power) + 0x10) != controller ||
-	    static_cast<uint8_t *>(power)[0x18] != 0)
-		prepared = false;
-	if (prepared) {
-		reinterpret_cast<void (*)(void *, uint32_t)>(s->tglEnableDDI)(power, ddi);
-		f.getAux(port);
-		if (s->orgTGLEngineEnable)
-			FunctionCast(wrapTGLEngineEnable, s->orgTGLEngineEnable)(power);
-		reinterpret_cast<uint32_t (*)(void *, uint32_t)>(s->orgTGLPanelPower)(controller, 0);
-		uint32_t rawT12 = s->firmwarePorts.panel.delays[4];
-		uint32_t t12Ms = rawT12 ? (rawT12 + 9U) / 10U : 500U;
-		if (t12Ms < 200U) t12Ms = 200U;
-		if (t12Ms > 1000U) t12Ms = 1000U;
-		IOSleep(t12Ms);
-	}
-	const auto result = FunctionCast(wrapTGLLightUpEDP, s->orgTGLLightUpEDP)(controller, fb, path, timing);
-	if (prepared) {
-		f.putAux(port);
-		reinterpret_cast<void (*)(void *, uint32_t)>(s->tglDisableDDI)(power, ddi);
-	}
-	static uint32_t runs {};
-	const uint32_t count = __sync_add_and_fetch(&runs, 1);
-	IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPFixTrainingRuns", count, 32);
-	IORegistryEntry::getRegistryRoot()->setProperty("WEXEDPFixTrainingLastResult", result, 32);
-	return result;
-}
 
 void XE::wrapTGLEngineEnable(void *power) {
 	auto caller = __builtin_return_address(0);
@@ -20713,7 +20650,21 @@ void XE::wrapTGLRegisterWrite(void *access, unsigned long reg, uint32_t value) {
 		reinterpret_cast<uintptr_t>(__builtin_return_address(0))) : nullptr;
  const bool trace=tglTransitionRegister(reg);
  if(trace)tglTransitionRecord(36,false,access,reg,tglConnectionCaller(__builtin_return_address(0)),value);
-	FunctionCast(wrapTGLRegisterWrite, callbackXE->orgTGLRegisterWrite)(access, reg, value);
+	if (callbackXE->tglActive && reg == 0xC8258 && callbackXE->orgTGLRegisterRead &&
+    !callbackXE->adlsDisplaySelected && !callbackXE->display13FramebufferRequested &&
+    callbackXE->firmwarePorts.panel.valid && callbackXE->firmwarePorts.panel.pwmPresent) {
+ auto ctl = static_cast<uint8_t *>(callbackXE->tglObservationController);
+ if (ctl && access && *reinterpret_cast<void **>(ctl + 0xC40) == access) {
+  const uint32_t targetPeriod = *reinterpret_cast<uint32_t *>(ctl + 0xE60);
+  if (targetPeriod >= 100U && targetPeriod <= 0x100000U && value <= targetPeriod) {
+   const auto read = FunctionCast(wrapTGLRegisterRead, callbackXE->orgTGLRegisterRead);
+   const uint32_t curPeriod = read(access, 0xC8254);
+   if (curPeriod != ~0U && curPeriod != targetPeriod)
+    FunctionCast(wrapTGLRegisterWrite, callbackXE->orgTGLRegisterWrite)(access, 0xC8254, targetPeriod);
+  }
+ }
+}
+FunctionCast(wrapTGLRegisterWrite, callbackXE->orgTGLRegisterWrite)(access, reg, value);
  // Sample PWM only at a native duty write while its caller owns power.
  // IORegistry reads consume this receipt; they never touch live MMIO.
  if(callbackXE->tglActive && reg==0xC8258 && callbackXE->orgTGLRegisterRead) {

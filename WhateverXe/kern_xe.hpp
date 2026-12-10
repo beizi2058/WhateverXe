@@ -614,9 +614,6 @@ private:
 	bool tglPanelPowerPropertyReady {false};
 	bool tglEDPTranscoderReady {false};
 	static bool wrapTGLPanelPowerProperty(IORegistryEntry *framebuffer, const char *, OSObject *value);
-	bool tglEDPFixTrainingReady {false};
-	mach_vm_address_t orgTGLLightUpEDP {}, orgTGLPanelPower {}, tglEnableDDI {}, tglDisableDDI {};
-	static uint32_t wrapTGLLightUpEDP(void *controller, void *fb, void *path, const void *timing);
 	bool tglHDMIB {false};
  TGLHDMIWiring tglHDMIWiring;
  AlderLakeS::Wiring adlsWiring;

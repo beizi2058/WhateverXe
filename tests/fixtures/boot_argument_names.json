@@ -121,7 +121,6 @@
   "-wex-dsi-panel-test": [],
   "-wex-dsi-power-test": [],
   "-wex-dsi-stop-test": [],
-  "-wex-edp-fix-training": [],
   "-wex-no-host-rps": [
     "-tglnohostrps"
   ],

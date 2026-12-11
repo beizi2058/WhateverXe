@@ -20650,7 +20650,8 @@ void XE::wrapTGLRegisterWrite(void *access, unsigned long reg, uint32_t value) {
 		reinterpret_cast<uintptr_t>(__builtin_return_address(0))) : nullptr;
  const bool trace=tglTransitionRegister(reg);
  if(trace)tglTransitionRecord(36,false,access,reg,tglConnectionCaller(__builtin_return_address(0)),value);
-	if (callbackXE->tglActive && reg == 0xC8258 && callbackXE->orgTGLRegisterRead &&
+	bool pwmDutyWritten = false;
+if (callbackXE->tglActive && reg == 0xC8258 && callbackXE->orgTGLRegisterRead &&
     !callbackXE->adlsDisplaySelected && !callbackXE->display13FramebufferRequested &&
     callbackXE->firmwarePorts.panel.valid && callbackXE->firmwarePorts.panel.pwmPresent) {
  auto ctl = static_cast<uint8_t *>(callbackXE->tglObservationController);
@@ -20658,13 +20659,25 @@ void XE::wrapTGLRegisterWrite(void *access, unsigned long reg, uint32_t value) {
   const uint32_t targetPeriod = *reinterpret_cast<uint32_t *>(ctl + 0xE60);
   if (targetPeriod >= 100U && targetPeriod <= 0x100000U && value <= targetPeriod) {
    const auto read = FunctionCast(wrapTGLRegisterRead, callbackXE->orgTGLRegisterRead);
+   const auto orgWrite = FunctionCast(wrapTGLRegisterWrite, callbackXE->orgTGLRegisterWrite);
    const uint32_t curPeriod = read(access, 0xC8254);
-   if (curPeriod != ~0U && curPeriod != targetPeriod)
-    FunctionCast(wrapTGLRegisterWrite, callbackXE->orgTGLRegisterWrite)(access, 0xC8254, targetPeriod);
+   if (curPeriod != ~0U && curPeriod != targetPeriod) {
+    const uint32_t ctl1 = read(access, 0xC8250);
+    if (ctl1 != ~0U && (ctl1 & 0x80000000U)) {
+     orgWrite(access, 0xC8250, ctl1 & ~0x80000000U);
+     (void)read(access, 0xC8250);
+    }
+    orgWrite(access, 0xC8254, targetPeriod);
+    orgWrite(access, 0xC8258, value);
+    if (ctl1 != ~0U && (ctl1 & 0x80000000U))
+     orgWrite(access, 0xC8250, ctl1);
+    pwmDutyWritten = true;
+   }
   }
  }
 }
-FunctionCast(wrapTGLRegisterWrite, callbackXE->orgTGLRegisterWrite)(access, reg, value);
+if (!pwmDutyWritten)
+ FunctionCast(wrapTGLRegisterWrite, callbackXE->orgTGLRegisterWrite)(access, reg, value);
  // Sample PWM only at a native duty write while its caller owns power.
  // IORegistry reads consume this receipt; they never touch live MMIO.
  if(callbackXE->tglActive && reg==0xC8258 && callbackXE->orgTGLRegisterRead) {
